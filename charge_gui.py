@@ -178,17 +178,35 @@ class App:
         # 日志（读 guard.log，最多100行）
         lf = ttk.LabelFrame(frm, text="日志", padding=6)
         lf.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
-        self.log = tk.Text(lf, height=12, state=tk.DISABLED, wrap=tk.WORD)
-        self.log.pack(fill=tk.BOTH, expand=True)
+        logwrap = ttk.Frame(lf)
+        logwrap.pack(fill=tk.BOTH, expand=True)
+        self.log = tk.Text(logwrap, height=12, state=tk.DISABLED, wrap=tk.WORD,
+                           yscrollcommand=self._on_log_scroll)
+        self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.log_scroll = ttk.Scrollbar(logwrap, orient=tk.VERTICAL, command=self.log.yview)
+        self.log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         ttk.Button(lf, text="清空显示", command=self.clear_log_display).pack(anchor=tk.E, pady=(4, 0))
         lf.columnconfigure(0, weight=1)
         lf.rowconfigure(0, weight=1)
+        logwrap.columnconfigure(0, weight=1)
+        logwrap.rowconfigure(0, weight=1)
         self._log_skip = 0  # number of log lines hidden by "clear display"
+        self._log_text = ""  # last rendered text, avoid unnecessary rebuild
+        self._user_scrolled = False  # True when user scrolled away from bottom
 
         self.refresh()
         self._poll()
         self._poll_log_now(scroll_bottom=True)  # open UI: scroll to latest once
         self.root.after(3000, self._poll_log)
+
+    def _on_log_scroll(self, *args):
+        """Scrollbar callback; track whether user scrolled away from bottom."""
+        if len(args) >= 2:
+            self.log_scroll.set(args[0], args[1])
+        else:
+            self.log_scroll.set(*self.log.yview())
+        top, bottom = self.log.yview()
+        self._user_scrolled = (bottom < 0.99)
 
     def logline(self, s):
         """GUI 操作日志也写入 guard.log，统一由 _poll_log 显示，避免被轮询冲掉"""
@@ -212,7 +230,7 @@ class App:
         self.lbl_task.configure(text="守护: %s / 唤醒守护: %s" % (st, rst))
 
     def _poll_log_now(self, scroll_bottom=False):
-        """从 guard.log 刷新日志框。scroll_bottom=True 时才拉到底（打开UI/主动操作）。"""
+        """从 guard.log 刷新日志框。内容不变则不动视图；变化时保持当前滚动位置。"""
         try:
             if os.path.exists(LOGFILE):
                 with open(LOGFILE, "r", encoding="utf-8", errors="replace") as f:
@@ -221,12 +239,21 @@ class App:
                 text = "\n".join(shown[-100:])
             else:
                 text = "(守护日志尚未生成)"
+            if text == self._log_text:
+                if scroll_bottom:
+                    self.log.see(tk.END)
+                return
+            view = self.log.yview()  # save scroll position before rebuild
+            self._log_text = text
             self.log.configure(state=tk.NORMAL)
             self.log.delete("1.0", tk.END)
             self.log.insert("1.0", text)
-            if scroll_bottom:
+            if scroll_bottom or not self._user_scrolled:
                 self.log.see(tk.END)
+            else:
+                self.log.yview_moveto(view[0])  # restore user's position
             self.log.configure(state=tk.DISABLED)
+            self._on_log_scroll()
         except Exception:
             pass
 
@@ -245,6 +272,7 @@ class App:
                 self._log_skip = 0
         except Exception:
             self._log_skip = 0
+        self._user_scrolled = False
         self._poll_log_now(scroll_bottom=True)
 
     def _poll(self):
