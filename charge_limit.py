@@ -26,9 +26,19 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HWMI = os.path.join(HERE, "hwmi.ps1")
+LOGFILE = os.path.join(HERE, "guard.log")
 
 MODE_NAMES = {0: "disabled", 1: "home", 2: "office", 3: "travel",
               4: "smart", 5: "highTemp", 6: "acLongTerm"}
+
+# File logging: pythonw.exe has no stdout, so write to guard.log as well.
+def log(s):
+    print(s)
+    try:
+        with open(LOGFILE, "a", encoding="utf-8") as f:
+            f.write(s + "\n")
+    except Exception:
+        pass
 
 
 def hwmi(action, **kwargs):
@@ -39,7 +49,8 @@ def hwmi(action, **kwargs):
         args += ["-" + k, str(v)]
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=30,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace",
+                           creationflags=0x08000000)  # CREATE_NO_WINDOW
         out = (p.stdout or "").strip()
         if not out:
             return {"ok": False, "error": "no output: " + (p.stderr or "")[:200]}
@@ -57,11 +68,11 @@ def set_limit(low, high):
     r = hwmi("set-thresholds", Start=low, End=high)
     if r.get("ok"):
         d = r["data"]
-        print("[%s] set %d/%d -> actual %s/%s" % (
+        log("[%s] set %d/%d -> actual %s/%s" % (
             _ts(), low, high, d.get("actual_start"), d.get("actual_end")))
         ok = (d.get("actual_start") == low and d.get("actual_end") == high)
     else:
-        print("[%s] set failed: %s" % (_ts(), r.get("error")))
+        log("[%s] set failed: %s" % (_ts(), r.get("error")))
         ok = False
     return ok
 
@@ -71,9 +82,9 @@ def restore_smart():
     r = hwmi("set-mode", Mode=4, Unknown=72, Start=40, End=70)
     if r.get("ok"):
         d = r["data"]
-        print("[%s] smart mode -> actual_mode=%s" % (_ts(), d.get("actual_mode")))
+        log("[%s] smart mode -> actual_mode=%s" % (_ts(), d.get("actual_mode")))
     else:
-        print("[%s] smart mode failed: %s" % (_ts(), r.get("error")))
+        log("[%s] smart mode failed: %s" % (_ts(), r.get("error")))
     return r.get("ok", False)
 
 
@@ -82,10 +93,10 @@ def charge_full():
     r = hwmi("resume-full")
     if r.get("ok"):
         d = r["data"]
-        print("[%s] resume-full -> actual %s/%s" % (
+        log("[%s] resume-full -> actual %s/%s" % (
             _ts(), d.get("actual_start"), d.get("actual_end")))
     else:
-        print("[%s] resume-full failed: %s" % (_ts(), r.get("error")))
+        log("[%s] resume-full failed: %s" % (_ts(), r.get("error")))
     return r.get("ok", False)
 
 
@@ -95,10 +106,34 @@ def status():
     if t.get("ok"):
         d = t["data"]
         mode = m.get("data", {}).get("mode") if m.get("ok") else None
-        print("thresholds: start=%s end=%s  mode=%s(%s)" % (
+        log("thresholds: start=%s end=%s  mode=%s(%s)" % (
             d.get("start"), d.get("end"), mode, MODE_NAMES.get(mode, "?")))
     else:
-        print("read failed: %s" % t.get("error"))
+        log("read failed: %s" % t.get("error"))
+
+
+def ensure(low, high, delay=0, checks=1, interval=4):
+    """守护用：先读回比对，不符才写。
+       delay   = 首次检查前延迟秒数（唤醒后 EC 还没初始化完，写早了会被覆盖）
+       checks  = 检查次数（唤醒后阈值是延迟几秒才丢的，要多查几次）
+       interval= 每次检查间隔秒数
+    """
+    import time
+    if delay > 0:
+        time.sleep(delay)
+    for i in range(checks):
+        if i > 0:
+            time.sleep(interval)
+        r = hwmi("get-thresholds")
+        d = r.get("data", {}) if r.get("ok") else {}
+        start, end = d.get("start"), d.get("end")
+        if start == low and end == high:
+            log("[%s] ensure %d/%d check %d/%d: OK (%s/%s)" % (
+                _ts(), low, high, i + 1, checks, start, end))
+            continue
+        log("[%s] ensure %d/%d check %d/%d: got %s/%s -> rewrite" % (
+            _ts(), low, high, i + 1, checks, start, end))
+        set_limit(low, high)
 
 
 def main():
@@ -111,6 +146,15 @@ def main():
         return
     if args[0] == "--full" or args[0] == "--resume":
         charge_full()
+        return
+    if args[0] == "--ensure":
+        # --ensure <low> <high> [delay] [checks] [interval]
+        lo = int(args[1]) if len(args) > 1 and args[1].isdigit() else 40
+        hi = int(args[2]) if len(args) > 2 and args[2].isdigit() else 70
+        dl = int(args[3]) if len(args) > 3 and args[3].isdigit() else 0
+        ck = int(args[4]) if len(args) > 4 and args[4].isdigit() else 1
+        iv = int(args[5]) if len(args) > 5 and args[5].isdigit() else 4
+        ensure(lo, hi, dl, ck, iv)
         return
     if len(args) == 2 and args[0].isdigit() and args[1].isdigit():
         set_limit(int(args[0]), int(args[1]))

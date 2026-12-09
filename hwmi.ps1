@@ -61,11 +61,21 @@ try {
         }
         'set-thresholds' {
             if ($Start -lt 0 -or $End -lt 0) { Out-Json $false $null '-Start and -End required'; exit 0 }
+            # 0x1003 alone writes thresholds but leaves mode untouched.
+            # If EC is in smart mode (4), its own 72h logic ignores our thresholds
+            # and keeps charging. So force mode=1 (home) with the same thresholds.
+            $cur = Invoke-Hwmi 0x1603
+            if ([int]$cur[1] -ne 1) {
+                $modeCmd = [uint64]0x1503 -bor ([uint64]1 -shl 16) -bor ([uint64]72 -shl 24) -bor ([uint64]$Start -shl 32) -bor ([uint64]$End -shl 40)
+                $null = Invoke-Hwmi $modeCmd
+                Start-Sleep -Milliseconds 300
+            }
             $cmd = [uint64]0x1003 -bor ([uint64]$Start -shl 16) -bor ([uint64]$End -shl 24)
             $b = Invoke-Hwmi $cmd
             Start-Sleep -Milliseconds 300
             $r = Invoke-Hwmi 0x1103
-            Out-Json $true @{ requested = "$Start/$End"; actual_start = [int]$r[1]; actual_end = [int]$r[2]; raw = [BitConverter]::ToString($b[0..7]) } $null
+            $m = Invoke-Hwmi 0x1603
+            Out-Json $true @{ requested = "$Start/$End"; actual_start = [int]$r[1]; actual_end = [int]$r[2]; actual_mode = [int]$m[1]; raw = [BitConverter]::ToString($b[0..7]) } $null
         }
         'get-mode' {
             $b = Invoke-Hwmi 0x1603

@@ -1,46 +1,75 @@
-# 以管理员身份运行本脚本，安装「充电上限守护」计划任务
-# 触发：登录 / 开机 / 从睡眠唤醒(Kernel-Power 107) / 每30分钟兜底
-# 以最高权限运行，无需管家前台
+# Install charge-limit guard scheduled tasks (run as Administrator)
+# Triggers (comma-separated): logon, boot, timer, wake, ac
+#   logon = user logon, boot = system boot, timer = every 10 min
+#   wake  = Kernel-Power 107 (resume from sleep/hibernate)
+#   ac    = Kernel-Power 105 (power source change / plug-unplug)
 param(
     [int]$Low  = 40,
-    [int]$High = 70
+    [int]$High = 70,
+    [string]$Triggers = 'logon,boot,timer,wake,ac'
 )
 $ErrorActionPreference = 'Stop'
 
 $TaskName = 'HuaweiChargeLimit'
-$Py = 'D:\Program\Python\Python314\python.exe'
-$Script = 'D:\Program\PC\charge_limit.py'
+$ResumeTaskName = 'HuaweiChargeLimitResume'
+# Detect pythonw.exe: prefer pyw next to python, then PATH, then common user install
+$Py = ''
+$pyCmd = Get-Command python -ErrorAction SilentlyContinue
+if ($pyCmd) {
+    $pywLocal = Join-Path (Split-Path $pyCmd.Source -Parent) 'pythonw.exe'
+    if (Test-Path $pywLocal) { $Py = $pywLocal }
+}
+if (-not $Py) {
+    $found = Get-Command pythonw -ErrorAction SilentlyContinue
+    if ($found) { $Py = $found.Source }
+}
+if (-not $Py) {
+    $base = Join-Path $env:LOCALAPPDATA 'Programs\Python'
+    if (Test-Path $base) {
+        $cand = Get-ChildItem $base -Filter pythonw.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cand) { $Py = $cand.FullName }
+    }
+}
+if (-not $Py) { throw "pythonw.exe not found; install Python or add it to PATH" }
+$Script = Join-Path $PSScriptRoot 'charge_limit.py'
 $User = "$env:USERDOMAIN\$env:USERNAME"
+$enable = @($Triggers -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 
-if (-not (Test-Path $Py)) { throw "找不到 Python: $Py" }
-if (-not (Test-Path $Script)) { throw "找不到脚本: $Script" }
-$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-    [Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $admin) { throw "请以管理员身份运行 PowerShell 后再执行本脚本" }
+if (-not (Test-Path $Py)) { throw "Python not found: $Py" }
+if (-not (Test-Path $Script)) { throw "Script not found: $Script" }
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { throw "Run PowerShell as Administrator" }
 
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName $ResumeTaskName -Confirm:$false -ErrorAction SilentlyContinue
 
-$argStr = '\"' + $Script + '\" ' + $Low + ' ' + $High
-$query = "<QueryList><Query Id='0' Path='System'><Select Path='System'>[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=107]]</Select></Query></QueryList>"
+if ($enable.Count -eq 0) { "No triggers enabled, tasks removed"; exit 0 }
+
+$argStr = '"' + $Script + '" --ensure ' + $Low + ' ' + $High
+
+# --- Task 1: logon / boot / timer ---
+$trigXml = ''
+if ($enable -contains 'logon') { $trigXml += "    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>`n" }
+if ($enable -contains 'boot')  { $trigXml += "    <BootTrigger><Enabled>true</Enabled></BootTrigger>`n" }
+if ($enable -contains 'timer') {
+    $trigXml += @"
+    <TimeTrigger>
+      <StartBoundary>$(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')</StartBoundary>
+      <Enabled>true</Enabled>
+      <Repetition><Interval>PT10M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+    </TimeTrigger>
+"@
+    $trigXml += "`n"
+}
+if ($trigXml -ne '') {
 $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>华为笔记本充电上限守护 $Low/$High - 唤醒后及每30分钟重下EC阈值</Description>
+    <Description>Charge limit guard $Low/$High - periodic</Description>
   </RegistrationInfo>
   <Triggers>
-    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
-    <BootTrigger><Enabled>true</Enabled></BootTrigger>
-    <EventTrigger>
-      <Enabled>true</Enabled>
-      <Subscription>$query</Subscription>
-    </EventTrigger>
-    <TimeTrigger>
-      <StartBoundary>$(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')</StartBoundary>
-      <Enabled>true</Enabled>
-      <Repetition><Interval>PT30M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
-    </TimeTrigger>
-  </Triggers>
+$trigXml  </Triggers>
   <Principals>
     <Principal id="Author">
       <UserId>$User</UserId>
@@ -67,9 +96,66 @@ $xml = @"
   </Actions>
 </Task>
 "@
-
 Register-ScheduledTask -TaskName $TaskName -Xml $xml -Force | Out-Null
+"Registered: $TaskName"
+} else {
+  Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+  "$TaskName : no triggers, skipped"
+}
 
-Write-Host "已安装: $TaskName  (上限 $High% / 恢复 $Low%)"
-Get-ScheduledTask -TaskName $TaskName | Select-Object TaskName,State
-Get-ScheduledTaskInfo -TaskName $TaskName | Select-Object LastRunTime,NextRunTime
+# --- Task 2: wake (107) / AC change (105) ---
+$evIds = @()
+if ($enable -contains 'wake') { $evIds += 107 }
+if ($enable -contains 'ac')   { $evIds += 105 }
+if ($evIds.Count -gt 0) {
+    $or = ($evIds | ForEach-Object { "EventID=$_" }) -join ' or '
+    $query = "<QueryList><Query Id='0' Path='System'><Select Path='System'>*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and ($or)]]</Select></Query></QueryList>"
+    $queryXml = [System.Security.SecurityElement]::Escape($query)
+    $resumeArg = '"' + $Script + '" --ensure ' + $Low + ' ' + $High + ' 6 3 4'
+$xml2 = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Charge limit guard wake $Low/$High - 6s delay + 3 checks</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <EventTrigger>
+      <Enabled>true</Enabled>
+      <Subscription>$queryXml</Subscription>
+      <Delay>PT6S</Delay>
+    </EventTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>$User</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>$Py</Command>
+      <Arguments>$resumeArg</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"@
+Register-ScheduledTask -TaskName $ResumeTaskName -Xml $xml2 -Force | Out-Null
+"Registered: $ResumeTaskName (events: $or)"
+} else {
+  Unregister-ScheduledTask -TaskName $ResumeTaskName -Confirm:$false -ErrorAction SilentlyContinue
+  "$ResumeTaskName : no triggers, skipped"
+}
+
+"Done. Triggers: $($enable -join ',')"
