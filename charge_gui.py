@@ -176,7 +176,7 @@ class App:
         ttk.Button(bf, text="刷新状态", command=self.refresh).pack(side=tk.LEFT)
 
         # 日志（读 guard.log，最多100行）
-        lf = ttk.LabelFrame(frm, text="日志 (最近100行)", padding=6)
+        lf = ttk.LabelFrame(frm, text="日志", padding=6)
         lf.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
         self.log = tk.Text(lf, height=12, state=tk.DISABLED, wrap=tk.WORD)
         self.log.pack(fill=tk.BOTH, expand=True)
@@ -187,7 +187,8 @@ class App:
 
         self.refresh()
         self._poll()
-        self._poll_log()
+        self._poll_log_now(scroll_bottom=True)  # open UI: scroll to latest once
+        self.root.after(3000, self._poll_log)
 
     def logline(self, s):
         """GUI 操作日志也写入 guard.log，统一由 _poll_log 显示，避免被轮询冲掉"""
@@ -198,7 +199,7 @@ class App:
                 f.write("[%s] %s\n" % (ts, s))
         except Exception:
             pass
-        self._poll_log_now()
+        self._poll_log_now(scroll_bottom=True)
 
     def refresh(self):
         if is_admin():
@@ -210,8 +211,8 @@ class App:
         rst = rst[1].strip() if rst[0] == 0 and rst[1].strip() else "未安装"
         self.lbl_task.configure(text="守护: %s / 唤醒守护: %s" % (st, rst))
 
-    def _poll_log_now(self):
-        """立即从 guard.log 刷新日志框（最近100行）"""
+    def _poll_log_now(self, scroll_bottom=False):
+        """从 guard.log 刷新日志框。scroll_bottom=True 时才拉到底（打开UI/主动操作）。"""
         try:
             if os.path.exists(LOGFILE):
                 with open(LOGFILE, "r", encoding="utf-8", errors="replace") as f:
@@ -223,14 +224,15 @@ class App:
             self.log.configure(state=tk.NORMAL)
             self.log.delete("1.0", tk.END)
             self.log.insert("1.0", text)
-            self.log.see(tk.END)
+            if scroll_bottom:
+                self.log.see(tk.END)
             self.log.configure(state=tk.DISABLED)
         except Exception:
             pass
 
     def _poll_log(self):
-        """每3秒轮询 guard.log（守护任务用 pythonw 静默写入）"""
-        self._poll_log_now()
+        """每3秒轮询 guard.log，不自动拉到底，避免打断用户查看历史"""
+        self._poll_log_now(scroll_bottom=False)
         self.root.after(3000, self._poll_log)
 
     def clear_log_display(self):
@@ -243,7 +245,7 @@ class App:
                 self._log_skip = 0
         except Exception:
             self._log_skip = 0
-        self._poll_log_now()
+        self._poll_log_now(scroll_bottom=True)
 
     def _poll(self):
         """每5秒刷新电量/充电状态"""
