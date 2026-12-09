@@ -182,14 +182,15 @@ class App:
         logwrap.pack(fill=tk.BOTH, expand=True)
         self.log = tk.Text(logwrap, height=12, state=tk.DISABLED, wrap=tk.WORD,
                            yscrollcommand=self._on_log_scroll)
-        self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.log.grid(row=0, column=0, sticky=tk.NSEW)
         self.log_scroll = ttk.Scrollbar(logwrap, orient=tk.VERTICAL, command=self.log.yview)
-        self.log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.log_scroll.grid(row=0, column=1, sticky=tk.NS)
+        logwrap.columnconfigure(0, weight=1)
+        logwrap.columnconfigure(1, weight=0)
+        logwrap.rowconfigure(0, weight=1)
         ttk.Button(lf, text="清空显示", command=self.clear_log_display).pack(anchor=tk.E, pady=(4, 0))
         lf.columnconfigure(0, weight=1)
         lf.rowconfigure(0, weight=1)
-        logwrap.columnconfigure(0, weight=1)
-        logwrap.rowconfigure(0, weight=1)
         self._log_skip = 0  # number of log lines hidden by "clear display"
         self._log_text = ""  # last rendered text, avoid unnecessary rebuild
         self._user_scrolled = False  # True when user scrolled away from bottom
