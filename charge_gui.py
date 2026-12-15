@@ -99,8 +99,10 @@ def run_py(args, timeout=30):
 
 def run_ps(cmd, timeout=60):
     """运行 PowerShell 命令"""
+    # Force UTF-8 output so Chinese error messages are not garbled (PS 5.1 defaults to GBK)
+    wrapped = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; " + cmd
     args = ["powershell", "-NoProfile", "-NonInteractive",
-            "-ExecutionPolicy", "Bypass", "-Command", cmd]
+            "-ExecutionPolicy", "Bypass", "-Command", wrapped]
     try:
         p = subprocess.run(args, capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8", errors="replace",

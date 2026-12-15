@@ -156,6 +156,22 @@ def main():
         iv = int(args[5]) if len(args) > 5 and args[5].isdigit() else 4
         ensure(lo, hi, dl, ck, iv)
         return
+    if args[0] == "--ensure-config":
+        # Read thresholds from charge_gui.ini so the guard follows GUI changes.
+        # --ensure-config [delay] [checks] [interval]
+        import configparser
+        c = configparser.ConfigParser()
+        c.read(os.path.join(HERE, "charge_gui.ini"), encoding="utf-8")
+        try:
+            lo = int(c.get("charge", "low"))
+            hi = int(c.get("charge", "high"))
+        except Exception:
+            lo, hi = 40, 70
+        dl = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
+        ck = int(args[2]) if len(args) > 2 and args[2].isdigit() else 1
+        iv = int(args[3]) if len(args) > 3 and args[3].isdigit() else 4
+        ensure(lo, hi, dl, ck, iv)
+        return
     if len(args) == 2 and args[0].isdigit() and args[1].isdigit():
         set_limit(int(args[0]), int(args[1]))
     else:

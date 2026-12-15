@@ -1,6 +1,6 @@
 # Install charge-limit guard scheduled tasks (run as Administrator)
 # Triggers (comma-separated): logon, boot, timer, wake, ac
-#   logon = user logon, boot = system boot, timer = every 10 min
+#   logon = user logon, boot = same as logon (see note below), timer = every 10 min
 #   wake  = Kernel-Power 107 (resume from sleep/hibernate)
 #   ac    = Kernel-Power 105 (power source change / plug-unplug)
 param(
@@ -45,9 +45,11 @@ Unregister-ScheduledTask -TaskName $ResumeTaskName -Confirm:$false -ErrorAction 
 
 if ($enable.Count -eq 0) { "No triggers enabled, tasks removed"; exit 0 }
 
-$argStr = '"' + $Script + '" --ensure ' + $Low + ' ' + $High
+# Tasks read thresholds from charge_gui.ini at each run, so GUI changes are followed.
+$argStr = '"' + $Script + '" --ensure-config'
 
 # --- Task 1: logon / boot / timer ---
+# Tasks run as SYSTEM, so BootTrigger fires at boot before any user logs on.
 $trigXml = ''
 if ($enable -contains 'logon') { $trigXml += "    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>`n" }
 if ($enable -contains 'boot')  { $trigXml += "    <BootTrigger><Enabled>true</Enabled></BootTrigger>`n" }
@@ -72,8 +74,7 @@ $xml = @"
 $trigXml  </Triggers>
   <Principals>
     <Principal id="Author">
-      <UserId>$User</UserId>
-      <LogonType>InteractiveToken</LogonType>
+      <UserId>S-1-5-18</UserId>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
@@ -111,7 +112,7 @@ if ($evIds.Count -gt 0) {
     $or = ($evIds | ForEach-Object { "EventID=$_" }) -join ' or '
     $query = "<QueryList><Query Id='0' Path='System'><Select Path='System'>*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and ($or)]]</Select></Query></QueryList>"
     $queryXml = [System.Security.SecurityElement]::Escape($query)
-    $resumeArg = '"' + $Script + '" --ensure ' + $Low + ' ' + $High + ' 6 3 4'
+    $resumeArg = '"' + $Script + '" --ensure-config 6 3 4'
 $xml2 = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -127,8 +128,7 @@ $xml2 = @"
   </Triggers>
   <Principals>
     <Principal id="Author">
-      <UserId>$User</UserId>
-      <LogonType>InteractiveToken</LogonType>
+      <UserId>S-1-5-18</UserId>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
